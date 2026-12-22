@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  ApplicationCommandOptionType,
   ChannelType,
   Collection,
   MessageFlags,
@@ -14,9 +15,10 @@ import { Moderator } from '../src/ai';
 import { type AppConfigShape } from '../src/config';
 import { createHandlers, privateReports } from '../src/discord';
 import { CLEAN, flaggedVerdict, gateEvidence } from '../src/moderation';
-import { findRoutes, helpText, registerHelp, REMINDER_LIFETIME } from '../src/support';
+import { findRoutes, registerHelp, REMINDER_LIFETIME } from '../src/support';
+import { helpText, QUESTION_LIMIT } from '../src/help';
 
-const routes = { support: '200', devs: '300', scamReport: '400' };
+const routes = { support: '200', devs: '300', scamReport: '400', rules: '500' };
 const everyone = { name: '@everyone', id: '100' };
 function fixture(options: { reports?: boolean; replyFails?: boolean } = {}) {
   const config: AppConfigShape = {
@@ -80,6 +82,7 @@ function fixture(options: { reports?: boolean; replyFails?: boolean } = {}) {
     ['200', '❓│support'],
     ['300', '💻│devs'],
     ['400', '⚠│scam-report'],
+    ['500', '📜│rules'],
     ['ignored', 'welcome'],
     ['private', 'moderator-only']
   ]) {
@@ -128,6 +131,13 @@ function fixture(options: { reports?: boolean; replyFails?: boolean } = {}) {
     return message;
   }
   const service = Moderator.of({
+    helpTopic: question =>
+      Effect.sync(() => {
+        actions.push('classify');
+        return question === 'how can I collect LP fees?'
+          ? ('collect_fees' as const)
+          : ('other' as const);
+      }),
     assess: ({ content }) =>
       Effect.sync(() => {
         actions.push('assess');
@@ -164,7 +174,7 @@ function fixture(options: { reports?: boolean; replyFails?: boolean } = {}) {
     post,
     deliver,
     batch,
-    handlers,
+    interact: (interaction: Interaction) => run(handlers.interact(interaction)),
     guild: guild as unknown as Guild,
     config,
     actions,
@@ -297,24 +307,22 @@ describe('Discord moderation events', () => {
       edit: async () => f.actions.push('edit controls')
     };
     const click = (id: string, permitted = true, channelId = 'private') =>
-      Effect.runPromise(
-        f.handlers.interact({
-          customId: id,
-          message,
-          guild: f.guild,
-          guildId: '100',
-          channelId,
-          client: { user: { id: 'bot' } },
-          user: { id: '800' },
-          memberPermissions: new PermissionsBitField(permitted ? ['BanMembers'] : []),
-          inCachedGuild: () => true,
-          isChatInputCommand: () => false,
-          isButton: () => true,
-          deferReply: async () => {},
-          reply: async (body: { content: string }) => answers.push(body.content),
-          editReply: async (body: { content: string }) => answers.push(body.content)
-        } as unknown as Interaction)
-      );
+      f.interact({
+        customId: id,
+        message,
+        guild: f.guild,
+        guildId: '100',
+        channelId,
+        client: { user: { id: 'bot' } },
+        user: { id: '800' },
+        memberPermissions: new PermissionsBitField(permitted ? ['BanMembers'] : []),
+        inCachedGuild: () => true,
+        isChatInputCommand: () => false,
+        isButton: () => true,
+        deferReply: async () => {},
+        reply: async (body: { content: string }) => answers.push(body.content),
+        editReply: async (body: { content: string }) => answers.push(body.content)
+      } as unknown as Interaction);
     await click('invite:block:Example', true, 'general');
     expect(answers).toEqual([]);
     await click('invite:block:Example', false);
@@ -365,33 +373,132 @@ describe('user-initiated help', () => {
     expect(findRoutes(f.guild).support).toBeUndefined();
   });
   test('registers a single command and never replaces an existing one', async () => {
-    const added: { name: string; type: number }[] = [];
+    const added: { name: string; type: number; options: unknown[] }[] = [];
     const guild = {
       commands: {
         fetch: async () => new Collection(added.map(c => [c.name, c])),
-        create: async (c: { name: string }) => added.push({ ...c, type: 1 })
+        create: async (c: { name: string; options: unknown[] }) => {
+          const saved = { ...c, type: 1 };
+          added.push(saved);
+          return saved;
+        }
       }
     } as unknown as Guild;
     await Effect.runPromise(registerHelp(guild));
     await Effect.runPromise(registerHelp(guild));
     expect(added).toHaveLength(1);
+    expect(added[0].options).toEqual([
+      expect.objectContaining({
+        type: ApplicationCommandOptionType.String,
+        name: 'question',
+        required: false,
+        maxLength: QUESTION_LIMIT
+      })
+    ]);
   });
-  test('answers /help only to the requester', async () => {
-    const f = fixture();
-    const replies: unknown[] = [];
+
+  test('upgrades only our existing slash command in place and leaves a current definition alone', async () => {
+    const edits: unknown[] = [];
+    const current = {
+      id: 'original',
+      type: 1,
+      name: 'help',
+      description: 'Old help menu',
+      options: [],
+      edit: async (definition: object) => {
+        edits.push(definition);
+        Object.assign(current, definition);
+        return current;
+      }
+    };
+    const unrelated = { id: 'other', type: 2, name: 'help' };
+    const commands = {
+      fetch: async () =>
+        new Collection<string, unknown>([
+          ['other', unrelated],
+          ['original', current]
+        ])
+    };
+    const guild = { commands } as unknown as Guild;
+    await Effect.runPromise(registerHelp(guild));
+    await Effect.runPromise(registerHelp(guild));
+    expect(edits).toHaveLength(1);
+    expect(current).toMatchObject({
+      id: 'original',
+      options: [{ name: 'question', required: false }]
+    });
+    expect(unrelated).toEqual({ id: 'other', type: 2, name: 'help' });
+  });
+  test.each([null, '   '])(
+    'shows the private menu without classifying a blank question (%s)',
+    async value => {
+      const f = fixture();
+      const replies: unknown[] = [];
+      const click = {
+        inCachedGuild: () => true,
+        guildId: '100',
+        isChatInputCommand: () => true,
+        commandName: 'help',
+        options: { getString: () => value },
+        reply: async (data: unknown) => replies.push(data)
+      } as unknown as Interaction;
+      await f.interact(click);
+      expect(f.actions).toEqual([]);
+      expect(replies).toEqual([
+        { content: helpText(routes), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }
+      ]);
+      expect(helpText(routes)).toContain('default-tokens');
+      expect(helpText(routes)).toContain('<#300>');
+      expect(helpText(routes)).toContain('never DM');
+    }
+  );
+
+  test.each([
+    ['  how can I collect LP fees?  ', 'Claim fees'],
+    ['unclear text <@1234>', 'couldn’t match']
+  ])('defers privately before matching and edits that answer for %s', async (input, expected) => {
+    const f = fixture({ reports: true });
+    const replies: { content: string }[] = [];
     const click = {
       inCachedGuild: () => true,
       guildId: '100',
       isChatInputCommand: () => true,
       commandName: 'help',
-      reply: async (data: unknown) => replies.push(data)
+      options: { getString: (name: string) => (name === 'question' ? input : null) },
+      deferReply: async (data: { flags: number }) => {
+        f.actions.push('defer ' + String(data.flags));
+      },
+      editReply: async (data: { content: string }) => {
+        f.actions.push('edit');
+        replies.push(data);
+      },
+      reply: async () => f.actions.push('unexpected reply')
     } as unknown as Interaction;
-    await Effect.runPromise(f.handlers.interact(click));
-    expect(replies).toEqual([
-      { content: helpText(routes), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }
-    ]);
-    expect(helpText(routes)).toContain('default-tokens');
-    expect(helpText(routes)).toContain('<#300>');
-    expect(helpText(routes)).toContain('never DM');
+    await f.interact(click);
+    expect(f.actions).toEqual(['defer ' + String(MessageFlags.Ephemeral), 'classify', 'edit']);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ allowedMentions: { parse: [] } });
+    expect(replies[0].content).toContain(expected);
+    expect(replies[0].content).not.toContain(input.trim());
+    expect(f.reports).toEqual([]);
+    expect(f.replies).toEqual([]);
+  });
+
+  test('a failed private acknowledgement never starts classification or sends another reply', async () => {
+    const f = fixture();
+    await f.interact({
+      inCachedGuild: () => true,
+      guildId: '100',
+      isChatInputCommand: () => true,
+      commandName: 'help',
+      options: { getString: () => 'unknown' },
+      deferReply: async () => {
+        f.actions.push('defer');
+        throw new Error('unavailable');
+      },
+      editReply: async () => f.actions.push('edit'),
+      reply: async () => f.actions.push('reply')
+    } as unknown as Interaction);
+    expect(f.actions).toEqual(['defer']);
   });
 });

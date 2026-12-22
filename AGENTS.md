@@ -42,7 +42,8 @@ are `Effect.catch`/`Effect.catchCause`; `zipRight` is `andThen`; `forkDaemon` is
   Clairic evidence gating and templated reason. No Discord or Workers AI types,
   no I/O, fully covered by tests.
 - `src/repetition.ts` tracks per-member repeats locally. `src/support.ts` handles
-  short-lived replies and private help. `src/repeat-report.ts` and `src/inbox.ts`
+  short-lived replies and command registration. `src/help.ts` prepares questions
+  and maps known topics to private answers. `src/repeat-report.ts` and `src/inbox.ts`
   keep moderator actions and the queue in the private channel.
 - `src/scams.ts` applies scam verdicts before evidence enrichment and uses
   `src/campaigns.ts` to track invite codes and explicit moderator blocks.

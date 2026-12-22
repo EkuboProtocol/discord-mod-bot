@@ -1,7 +1,10 @@
 import {
+  ApplicationCommand,
+  ApplicationCommandOptionType,
   ApplicationCommandType,
   ChannelType,
   MessageFlags,
+  type ChatInputApplicationCommandData,
   type Guild,
   type GuildMember,
   type Message,
@@ -9,12 +12,14 @@ import {
 } from 'discord.js';
 import { Duration, Effect } from 'effect';
 import { deleteIfPresent, discord } from './discord-io';
+import { QUESTION_LIMIT } from './help';
 import type { RepeatReference } from './repetition';
 
 export interface Routes {
   readonly support?: string;
   readonly devs?: string;
   readonly scamReport?: string;
+  readonly rules?: string;
 }
 
 export function findRoutes(guild: Guild): Routes {
@@ -25,7 +30,12 @@ export function findRoutes(guild: Guild): Routes {
     const matches = channels.filter(ch => ch.name.split('│').at(-1)?.trim().toLowerCase() === name);
     return matches.length === 1 ? matches[0].id : undefined;
   };
-  return { support: unique('support'), devs: unique('devs'), scamReport: unique('scam-report') };
+  return {
+    support: unique('support'),
+    devs: unique('devs'),
+    scamReport: unique('scam-report'),
+    rules: unique('rules')
+  };
 }
 
 const staffRole = (role: Role) => /^(team|moderator)$/i.test(role.name);
@@ -44,32 +54,44 @@ export function staffTargets(message: Message<true>): string[] {
 
 const destination = (id: string | undefined, fallback: string) => (id ? `<#${id}>` : fallback);
 
-export function helpText(routes: Routes): string {
-  const support = destination(routes.support, '#support');
-  const devs = destination(routes.devs, '#devs');
-  return [
-    `**Getting help on Ekubo**`,
-    `**Using Ekubo** · Ask in ${support}. Include the network, what you tried and the error.`,
-    `**Token logos and listings** · Submit a change to [default-tokens](https://github.com/EkuboProtocol/default-tokens). Include the chain, token contract and pull request in ${support}. Listing is subject to review.`,
-    `**Building an integration** · Describe your project, network and blocker in ${devs}.`,
-    `**Partnerships** · Share a short public summary in ${support}, including what you’re asking the team to decide.`,
-    'Please ask once. Staff will never DM you first. Never share keys, recovery phrases or confidential security details here.'
-  ].join('\n\n');
+const helpCommand = {
+  name: 'help',
+  description: 'Ask a question about Ekubo or see the help menu. Only you can see the answer.',
+  options: [
+    {
+      name: 'question',
+      description:
+        'What do you need help with? Cloudflare AI matches your question to a guide. Leave out secrets.',
+      type: ApplicationCommandOptionType.String,
+      required: false,
+      maxLength: QUESTION_LIMIT
+    }
+  ]
+} as const satisfies ChatInputApplicationCommandData;
+
+function matchesHelp(command: ApplicationCommand) {
+  return (
+    command.description === helpCommand.description &&
+    ApplicationCommand.optionsEqual(command.options, helpCommand.options)
+  );
 }
 
 export const registerHelp = Effect.fn('registerHelp')(
   function* (guild: Guild) {
     const commands = yield* discord('look up help command', () => guild.commands.fetch());
-    if (!commands.some(c => c.type === ApplicationCommandType.ChatInput && c.name === 'help')) {
-      yield* discord('register help command', () =>
-        guild.commands.create({
-          name: 'help',
-          description:
-            'Get private guidance on Ekubo support, token listings, integrations and partnerships'
-        })
-      );
+    const existing = commands.find(
+      c => c.type === ApplicationCommandType.ChatInput && c.name === 'help'
+    );
+    let active = existing;
+    if (!existing) {
+      active = yield* discord('register help command', () => guild.commands.create(helpCommand));
+    } else if (!matchesHelp(existing)) {
+      active = yield* discord('update help command', () => existing.edit(helpCommand));
     }
-    yield* Effect.logInfo('Private /help command ready');
+    if (!active || !matchesHelp(active)) {
+      return yield* Effect.logWarning('Discord returned an unexpected /help command definition');
+    }
+    yield* Effect.logInfo('Private /help command ready with optional question');
   },
   Effect.catch(error => Effect.logWarning('Could not enable /help', error))
 );
