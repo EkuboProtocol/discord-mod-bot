@@ -1,25 +1,33 @@
 # Discord Moderation Bot
 
-A Bun + TypeScript bot for Discord that uses AI to automatically moderate messages and remove spam or scam content from your server. It is built with [Effect](https://effect.website) 4 (release candidate, pinned exactly): configuration, the moderation model and logging are services, model responses are schema-decoded rather than cast, and the moderation decision logic is a pure module (`src/moderation.ts`) covered by tests.
+The Ekubo bot runs on Bun, TypeScript and Effect 4. It handles repeat requests locally and uses Cloudflare Workers AI for scams and unsolicited promotion.
 
-## Features
+## What members see
 
-- Automatically monitors Discord channels for spam and scam messages
-- Scores every message with Cloudflare Workers AI's Clef model and extracts typed evidence (links, invites, handles, promised amounts) from flagged messages with Clairic
-- Considers previous channel messages for context when moderating
-- Can be configured to monitor specific channels or the entire server
-- Allows excluding users with specific roles from moderation
-- Automatically times out users who post spam/scam content (configurable duration)
-- Sends detailed notifications to a designated channel for moderation actions
-- Provides detailed logging of moderation activities
-- Runs as a systemd service on Ubuntu for 24/7 operation
+- The first question stays visible. A staff mention appended to a question within 30 seconds can count as part of the same request.
+- A second matching contact request or empty ping to the same staff member within 24 hours gets a brief reply pointing to #support. The bot suppresses notifications, sends no mentions and deletes its reply after 20 seconds. It attempts one reply per member per day, even across channels. Other short bursts, including greetings, get no reply until the third match.
+- On the third match the bot checks that the original is still available and removes the second and subsequent short copies. It protects the first post in #support after a redirect. Repetition alone never triggers an automatic timeout or ban.
+- `/help` gives only the requester guidance on support, listings, integrations, partnerships and avoiding fake support. The bot adds the command to the configured server at startup if it is missing.
+- Scam actions happen without public announcements or direct messages.
+
+The bot finds text channels named `support`, `devs` and `scam-report`, including names decorated with a prefix ending in `│`. Each name must be unique for routing. It recognizes the Team and Moderator roles as staff. Configured channel and role exclusions still apply.
+
+## Repeat detection and private review
+
+The bot compares normalized messages across channels for each member. It counts exact copies and consecutive low-information nudges within two minutes. Contact requests and explicit staff pings have the longer window above. Short means at most 120 normalized characters. Longer duplicates go to review. The automatic cleanup skips edits, pins, attachments, ordinary replies, code, numbers, links and mentions of other members. Different details do not count just because they arrived quickly. Ignored phrases skip model scoring but can still form a flood.
+
+Set `NOTIFICATION_CHANNEL_ID` to a moderator-only channel. The bot disables private reports if the channel is visible to @everyone. It updates one silent report per repeat incident. Moderators can keep remaining messages, remove verified copies or apply a 10-minute timeout with the required Discord permissions. Copy removal rechecks the original, author, content and moderator access.
+
+A single private list shows up to five oldest unclaimed questions from #support and #devs after two hours. The bot checks every ten minutes, drops questions after seven days and clears them on staff replies, mentions, claims, resolution or deletion. It posts no public acknowledgement.
+
+All tracking lives in bounded memory on one worker. Restarts clear repeat history, reminder cooldowns, unclaimed questions and temporary invite blocks. Repeat controls expire after 24 hours or at restart. A restart before a reminder's deletion timer fires or a Discord API failure can leave the reply visible.
 
 ## Requirements
 
 - [Bun](https://bun.sh) 1.2 or higher
 - Discord Bot Token (with appropriate permissions)
 - Cloudflare account ID and an API token allowed to run Workers AI models
-- Ubuntu server (for systemd service setup)
+- Ubuntu server only for the optional systemd setup
 
 ## Installation
 
@@ -84,8 +92,8 @@ normal API request per startup. Errors processing real messages still fail open.
 
 After Discord emits `clientReady`, startup fetches the server's roles, channels,
 active threads, and the bot member to check effective permissions (including channel
-overwrites). It verifies bans, timeouts when enabled, moderation notices and context,
-report embeds, and the report button's purge access across regular text channels.
+overwrites). It verifies bans, timeouts when enabled, message history, moderation access,
+replies in monitored channels and report embeds in the notification channel.
 Invalid configured channels or missing permissions fail startup with an actionable
 error before moderation handlers are enabled. This check is read-only.
 
@@ -212,7 +220,7 @@ If a required setting is missing, the bot names it at startup along with both wa
 - `EXCLUDED_CHANNELS`: Comma-separated list of channel IDs to exclude from moderation
 - `WELCOME_CHANNEL_ID`: Channel ID of the welcome channel to exclude from moderation (automated messages)
 - `EXCLUDED_ROLES`: Comma-separated list of role IDs to exclude from moderation
-- `TIMEOUT_DURATION`: Duration in minutes to timeout users when their message is deleted (default: 5, set to 0 to disable)
+- `TIMEOUT_DURATION`: Automatic timeout in minutes for medium-severity spam and failed bans (default 5, set to 0 to disable)
 - `CLOUDFLARE_ACCOUNT_ID`: Cloudflare account that runs the Workers AI models
 - `CLOUDFLARE_API_TOKEN`: Cloudflare API token allowed to run Workers AI models
 - `IGNORED_PHRASES`: Comma-separated list of phrases to ignore (never sent to the moderation model)
@@ -227,10 +235,12 @@ Logs are stored in the `logs` directory:
 - `logs/combined.log`: Contains all log messages
 - `logs/error.log`: Contains only error messages
 
-## How a message is judged
+## How scam detection works
 
-Each moderated message, with the previous `CONTEXT_MESSAGE_COUNT` messages for
-context, goes to [Clef](https://developers.cloudflare.com/workers-ai/models/clef/)
+Ordinary messages and content edits go through scam detection. Simple attention
+requests without links or media, ignored phrases and moderator-blocked invites
+take local paths. For model scoring the bot sends the message and up to the previous `CONTEXT_MESSAGE_COUNT` messages for
+context to [Clef](https://developers.cloudflare.com/workers-ai/models/clef/)
 with two questions: the probability that it is spam or a scam, and its severity
 (`high`, `medium`, `low` or `none`). The thresholds are constants in
 `src/moderation.ts`, changed by a release:
@@ -241,64 +251,23 @@ with two questions: the probability that it is spam or a scam, and its severity
 - `medium`: delete and time out for `TIMEOUT_DURATION`.
 - `low`, or `none` despite `p(spam) ≥ 0.8`: delete only.
 
-Only a message that will be acted on is sent to
+After removal and enforcement, the bot can enrich the private report with
 [Clairic](https://developers.cloudflare.com/workers-ai/models/clairic/), which
 extracts typed evidence: Discord invites, links, off-platform handles, promised
 amounts, profit cuts, impersonated parties and requests to DM. A field is used
 only when Clairic returns a value and its confidence clears a floor; invites and
 links are also found by deterministic checks that undo common obfuscation.
 
-The reason is a template, e.g. `High-severity spam/scam (p=0.97): promises
-$5,000; asks for 20% of profits; directs to Telegram`. The public notice never
-repeats a link, invite code or handle; the moderator report shows the typed
-evidence and the model's scores.
+The private report includes the evidence, model scores and the action taken.
+A failed or invalid Clef response leaves the message clean for scam detection.
+If Clairic fails, the report still includes locally recoverable evidence.
+Asking for help or a partnership contact, repeating a question and reporting a
+scam are separate from phishing, fake support and unsolicited advertising.
 
-If Workers AI fails, times out, or returns something that does not decode, the
-message is treated as clean. If Clairic alone fails, the action still happens,
-with less evidence.
-
-## Moderation Rules
-
-The severity criteria cover:
-
-1. Messages containing suspicious links or asking users to open tickets
-2. Messages asking users to DM for support instead of using public channels
-3. Generic job-seeking messages that appear to be copy-pasted
-4. Messages asking who to contact for unspecified business/partnerships
-5. Messages promising rewards, giveaways, or airdrops that seem suspicious
-6. Impersonation of staff or team members
-7. Phishing attempts asking for personal information or wallet addresses
-
-## Discord Integration Options
-
-There are several ways to integrate this bot with Discord:
-
-### 1. Standard Bot User (Default)
-
-This is the most common method where you create a bot application in the Discord Developer Portal and add it to your server. This approach:
-
-- Requires a separate bot user in your server
-- Needs specific permissions to read/delete messages
-- Is easy to set up through the Discord Developer Portal
-
-### 2. Discord Interactions and Webhooks
-
-For more advanced integrations with fewer permissions, you could modify this code to use:
-
-- **Discord Webhooks**: For sending notifications without a full bot
-- **Discord Interactions**: For slash commands (would require additional development)
-
-### 3. User Account Token (Not Recommended)
-
-While technically possible to use a user account token instead of a bot token, this approach:
-
-- Violates Discord's Terms of Service
-- Can result in account termination
-- Is not supported by this code
-
-### 4. Discord Bot Framework Integration
-
-If you already have a bot for your server, you could integrate this moderation code as a module in your existing bot framework to avoid adding another bot user to your server.
+Reports link repeated invite codes across accounts for up to 30 days. Moderators
+with ban permissions can block a reported code for 24 hours or lift the block
+early. The block only removes messages containing that code and exempts the
+scam-report channel from this shortcut. The model still checks scam reports.
 
 ## Troubleshooting
 

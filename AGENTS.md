@@ -38,9 +38,14 @@ are `Effect.catch`/`Effect.catchCause`; `zipRight` is `andThen`; `forkDaemon` is
 (`Success`/`Failure`); `LogLevel` is a plain string union (`'Info'`, `'Warn'`).
 
 - `src/moderation.ts` — the decision core. Severity → action, the skip rules,
-  the notice and embed text, button-ID parsing, and the Clef thresholds,
+  the report text, button-ID parsing, and the Clef thresholds,
   Clairic evidence gating and templated reason. No Discord or Workers AI types,
   no I/O, fully covered by tests.
+- `src/repetition.ts` tracks per-member repeats locally. `src/support.ts` handles
+  short-lived replies and private help. `src/repeat-report.ts` and `src/inbox.ts`
+  keep moderator actions and the queue in the private channel.
+- `src/scams.ts` applies scam verdicts before evidence enrichment and uses
+  `src/campaigns.ts` to track invite codes and explicit moderator blocks.
 - `src/ai.ts` — the `Moderator` service. Request construction and response
   decoding are pure and tested; `check` wraps the Workers AI calls (Clef for the
   verdict, Clairic for evidence on flagged messages only) and **cannot fail**
@@ -101,13 +106,13 @@ variable it is only supposed to override. Defaults belong on the `Config` value.
 - Coverage is the decision core and the pure helpers: everything in
   `src/moderation.ts`, request construction, response decoding and the fail-open paths in
   `src/ai.ts`, the presence formatters and aggregation, configuration
-  precedence, and the Discord helpers.
+  precedence, Discord handlers with fake messages and moderation controls.
 - `test/setup.ts` still supplies placeholder credentials, but nothing depends on
   it at _import_ time any more — configuration resolves inside an Effect, so
   importing any module with an empty environment is safe.
 - What is still untested is the glue: `setupBot`'s event wiring and the live
   Discord calls. Keep new logic out of there — if a rule is worth testing, it
-  belongs in `src/moderation.ts`.
+  belongs in a decision module such as `src/moderation.ts` or `src/repetition.ts`.
 
 ## Lint and format policy
 

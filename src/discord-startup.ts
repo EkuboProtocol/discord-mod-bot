@@ -1,5 +1,5 @@
 import {
-  ChannelType,
+  type ChannelType,
   Events,
   PermissionsBitField,
   type Client,
@@ -53,12 +53,7 @@ export function requiredChannelPermissions(
     required.add('ViewChannel');
     required.add('ManageMessages');
     required.add(channel.thread ? 'SendMessagesInThreads' : 'SendMessages');
-    if (config.contextMessageCount > 0) required.add('ReadMessageHistory');
-  }
-  if (Option.isSome(config.notificationChannelId) && channel.type === ChannelType.GuildText) {
-    for (const name of ['ViewChannel', 'ReadMessageHistory', 'ManageMessages'] as const) {
-      required.add(name);
-    }
+    required.add('ReadMessageHistory');
   }
   if (Option.getOrNull(config.notificationChannelId) === channel.id) {
     required.add('ViewChannel');

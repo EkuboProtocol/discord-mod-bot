@@ -1,47 +1,40 @@
 import {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
   MessageFlags,
-  PermissionsBitField,
-  type ButtonInteraction,
   type Client,
   type Guild,
   type GuildMember,
   type GuildTextBasedChannel,
   type Interaction,
   type Message,
-  type TextChannel
+  type PartialMessage
 } from 'discord.js';
-import { type Config, Duration, Effect, type ManagedRuntime, Option } from 'effect';
+import { type Config, Duration, Effect, type ManagedRuntime, Option, Schedule } from 'effect';
 import { AppConfig, type AppConfigShape } from './config';
-import { DiscordError, isUnknownMessageError } from './errors';
+import { DiscordError } from './errors';
 import { Moderator, type ContextMessage } from './ai';
-import {
-  actionFor,
-  channelNotice,
-  parseButtonTarget,
-  reportEmbed,
-  skipReason,
-  type Action,
-  type ButtonTarget,
-  type ModerationVerdict,
-  type Outcome
-} from './moderation';
+import { CLEAN, skipReason } from './moderation';
 import { presenceLoop } from './presence';
+import { discord, deleteIfPresent } from './discord-io';
+import {
+  createRedirects,
+  findRoutes,
+  helpText,
+  isStaff,
+  registerHelp,
+  staffTargets,
+  type Routes
+} from './support';
+import {
+  createRepeatTracker,
+  isAttentionOnly,
+  type RepeatDecision,
+  type RepeatReference
+} from './repetition';
+import { createRepeatReports } from './repeat-report';
+import { createScamModeration } from './scams';
+import { createInbox } from './inbox';
 
-const NOTICE_LIFETIME = Duration.seconds(10);
-
-const BULK_DELETE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
-
-function discord<A>(op: string, thunk: () => Promise<A>): Effect.Effect<A, DiscordError> {
-  return Effect.tryPromise({ try: thunk, catch: cause => new DiscordError({ op, cause }) });
-}
-
-function channelName(message: Message): string {
-  const channel = message.channel as { name?: string };
-  return channel.name ?? message.channel.id;
-}
+export { deleteIfPresent } from './discord-io';
 
 export function getRoleNames(member: GuildMember | null | undefined): string[] {
   if (!member || !member.roles) {
@@ -57,173 +50,6 @@ function getRoleIds(member: GuildMember | null | undefined): string[] {
   }
 
   return member.roles.cache.map(role => role.id);
-}
-
-export function deleteIfPresent(
-  message: Message,
-  context: string
-): Effect.Effect<boolean, DiscordError> {
-  return discord(context, () => message.delete()).pipe(
-    Effect.as(true),
-    Effect.catchIf(
-      error => isUnknownMessageError(error.cause),
-      () => Effect.logInfo(`${context}: message was already deleted`).pipe(Effect.as(false))
-    )
-  );
-}
-
-function asSendable(channel: unknown): GuildTextBasedChannel | null {
-  const candidate = channel as GuildTextBasedChannel | null;
-  return candidate && candidate.isTextBased?.() && !candidate.isDMBased?.() ? candidate : null;
-}
-
-function timeoutMember(
-  member: GuildMember,
-  minutes: number,
-  reason: string
-): Effect.Effect<Outcome, DiscordError> {
-  return discord(`timeout ${member.user.tag}`, () =>
-    member.timeout(minutes * 60 * 1000, reason)
-  ).pipe(
-    Effect.tap(() => Effect.logInfo(`Applied ${minutes} minute timeout to ${member.user.tag}`)),
-    Effect.as<Outcome>({ _tag: 'TimedOut', minutes })
-  );
-}
-
-export function applyAction(
-  message: Message<true>,
-  action: Action,
-  reason: string
-): Effect.Effect<Outcome> {
-  const deletedOnly = Effect.succeed<Outcome>({ _tag: 'DeletedOnly' });
-
-  const timeout = (minutes: number | null, why: string) =>
-    minutes === null || message.member === null
-      ? deletedOnly
-      : timeoutMember(message.member, minutes, why).pipe(
-          Effect.catch(error =>
-            Effect.logError(`Failed to timeout user ${message.author.tag}`, error).pipe(
-              Effect.andThen(deletedOnly)
-            )
-          )
-        );
-
-  switch (action._tag) {
-    case 'BanThenTimeout':
-      return discord(`ban ${message.author.tag}`, () =>
-        message.guild.members.ban(message.author.id, { reason: `Automated ban: ${reason}` })
-      ).pipe(
-        Effect.tap(() =>
-          Effect.logInfo(`Applied automatic ban to ${message.author.tag} - high severity spam/scam`)
-        ),
-        Effect.as<Outcome>({ _tag: 'Banned' }),
-        Effect.catch(error =>
-          Effect.logError(`Failed to ban user ${message.author.tag}`, error).pipe(
-            Effect.andThen(
-              timeout(
-                action.fallbackTimeoutMinutes,
-                `Automated timeout (fallback from ban): ${reason}`
-              )
-            )
-          )
-        )
-      );
-
-    case 'Timeout':
-      return timeout(action.minutes, `Automated timeout: ${reason}`);
-
-    case 'DeleteOnly':
-      return Effect.logInfo(
-        `Message deleted, no timeout applied for low-severity content from ${message.author.tag}`
-      ).pipe(Effect.andThen(deletedOnly));
-  }
-}
-
-function postChannelNotice(message: Message<true>, outcome: Outcome, reason: string) {
-  return Effect.gen(function* () {
-    const channel = asSendable(message.channel);
-    if (!channel) {
-      return;
-    }
-
-    // Only ping users the offending message itself tagged, never @everyone and
-    // never the author; `parse: []` is what stops a crafted message from
-    // turning the bot into a mass-mention vector.
-    const mentionedUserIds = [...message.mentions.users.keys()].filter(
-      id => id !== message.author.id
-    );
-
-    const notice = yield* discord('post channel notice', () =>
-      channel.send({
-        content: channelNotice({
-          authorMention: `${message.author}`,
-          reason,
-          outcome,
-          mentionedUserIds
-        }),
-        allowedMentions: { parse: [], users: mentionedUserIds }
-      })
-    );
-
-    yield* Effect.sleep(NOTICE_LIFETIME).pipe(
-      Effect.andThen(deleteIfPresent(notice, 'Could not delete notification message')),
-      Effect.catch(error => Effect.logWarning('Could not delete notification message', error)),
-      Effect.forkDetach
-    );
-  });
-}
-
-function moderationButtons(target: Omit<ButtonTarget, 'action'>, banned: boolean) {
-  const button = (action: string, label: string, style: ButtonStyle) =>
-    new ButtonBuilder()
-      .setCustomId(`${action}:${target.userId}:${target.guildId}`)
-      .setLabel(label)
-      .setStyle(style);
-
-  return new ActionRowBuilder<ButtonBuilder>().addComponents(
-    banned
-      ? button('unban', 'Unban User', ButtonStyle.Success)
-      : button('ban', 'Ban User', ButtonStyle.Danger),
-    button('delete', 'Delete Recent Messages', ButtonStyle.Secondary)
-  );
-}
-
-function postReport(
-  client: Client,
-  channelId: string,
-  message: Message<true>,
-  outcome: Outcome,
-  verdict: Extract<ModerationVerdict, { _tag: 'Flagged' }>
-) {
-  return Effect.gen(function* () {
-    const channel = asSendable(client.channels.cache.get(channelId));
-    if (!channel) {
-      return;
-    }
-
-    yield* discord('send moderation report', () =>
-      channel.send({
-        embeds: [
-          reportEmbed({
-            authorId: message.author.id,
-            authorTag: message.author.tag,
-            channelId: message.channel.id,
-            verdict,
-            content: message.content,
-            outcome,
-            at: new Date()
-          })
-        ],
-        components: [
-          moderationButtons(
-            { userId: message.author.id, guildId: message.guild.id },
-            outcome._tag === 'Banned'
-          )
-        ],
-        allowedMentions: { parse: [] }
-      })
-    );
-  });
 }
 
 function fetchContext(
@@ -255,246 +81,6 @@ function fetchContext(
   );
 }
 
-const handleMessage = (client: Client, message: Message) =>
-  Effect.gen(function* () {
-    const config = yield* AppConfig;
-
-    const skip = skipReason(
-      {
-        authorIsBot: message.author.bot,
-        guildId: message.guildId,
-        channelId: message.channel.id,
-        roleIds: getRoleIds(message.member),
-        content: message.content
-      },
-      config
-    );
-
-    if (skip !== null) {
-      if (skip !== 'bot-author' && skip !== 'other-guild') {
-        yield* Effect.logDebug(`Skipping message from ${message.author.tag}: ${skip}`);
-      }
-      return;
-    }
-
-    const guildMessage = message as Message<true>;
-
-    yield* Effect.logDebug(
-      `Processing message from ${message.author.tag} in #${channelName(message)}`
-    );
-
-    const moderator = yield* Moderator;
-    const verdict = yield* moderator.check({
-      content: message.content,
-      previousMessages: yield* fetchContext(guildMessage, config.contextMessageCount),
-      meta: { author: message.author.tag, roles: getRoleNames(message.member) }
-    });
-
-    if (verdict._tag === 'Clean') {
-      return;
-    }
-
-    const { severity, reason } = verdict;
-
-    yield* Effect.logInfo(
-      `Detected ${severity} spam/scam from ${message.author.tag} in ` +
-        `#${channelName(message)}: ${reason}`
-    );
-
-    yield* deleteIfPresent(
-      guildMessage,
-      `Could not delete offending message from ${message.author.tag}`
-    );
-
-    const outcome = yield* applyAction(
-      guildMessage,
-      actionFor(severity, config.timeoutDuration),
-      reason
-    );
-
-    yield* postChannelNotice(guildMessage, outcome, reason);
-
-    yield* Option.match(config.notificationChannelId, {
-      onNone: () => Effect.void,
-      onSome: channelId => postReport(client, channelId, guildMessage, outcome, verdict)
-    });
-  }).pipe(
-    Effect.catchCause(cause =>
-      Effect.logError(`Error processing message from ${message.author.tag}`, cause)
-    ),
-    Effect.withLogSpan('messageCreate')
-  );
-
-function updateReport(
-  interaction: ButtonInteraction,
-  field: { name: string; value: string },
-  options: { title?: string; components?: unknown }
-) {
-  if (!interaction.message.editable) {
-    return Effect.void;
-  }
-
-  const original = interaction.message.embeds[0];
-  const embed = {
-    ...original?.data,
-    ...(options.title ? { title: options.title } : {}),
-    fields: [...(original?.fields ?? []), field]
-  };
-
-  return discord('edit moderation report', () =>
-    interaction.message.edit({
-      embeds: [embed],
-      components: (options.components ?? interaction.message.components) as never
-    })
-  ).pipe(Effect.catch(error => Effect.logWarning('Could not update report embed', error)));
-}
-
-function banUser(
-  interaction: ButtonInteraction,
-  guild: Guild,
-  target: ButtonTarget
-): Effect.Effect<string, DiscordError> {
-  const by = interaction.user.tag;
-
-  return discord('ban via button', () =>
-    guild.members.ban(target.userId, { reason: `Banned by ${by} through moderation bot` })
-  ).pipe(
-    Effect.andThen(
-      updateReport(
-        interaction,
-        { name: 'Ban Action', value: `User was banned by ${by}` },
-        {
-          title: 'Moderation Action: User Banned',
-          components: [moderationButtons(target, true)]
-        }
-      )
-    ),
-    Effect.as(`✅ Successfully banned user <@${target.userId}>.`)
-  );
-}
-
-function unbanUser(
-  interaction: ButtonInteraction,
-  guild: Guild,
-  target: ButtonTarget
-): Effect.Effect<string, DiscordError> {
-  const by = interaction.user.tag;
-
-  return discord('unban via button', () =>
-    guild.members.unban(target.userId, `Unbanned by ${by} through moderation bot`)
-  ).pipe(
-    Effect.andThen(
-      updateReport(
-        interaction,
-        { name: 'Unban Action', value: `User was unbanned by ${by}` },
-        {
-          title: 'Moderation Action: User Unbanned',
-          components: [moderationButtons(target, false)]
-        }
-      )
-    ),
-    Effect.as(`✅ Successfully unbanned user <@${target.userId}>.`)
-  );
-}
-
-function purgeChannel(channel: TextChannel, userId: string): Effect.Effect<number> {
-  return discord(`purge #${channel.name}`, () => channel.messages.fetch({ limit: 100 })).pipe(
-    Effect.map(messages =>
-      messages.filter(
-        m => m.author.id === userId && Date.now() - m.createdTimestamp < BULK_DELETE_WINDOW_MS
-      )
-    ),
-    Effect.flatMap(mine =>
-      mine.size === 0
-        ? Effect.succeed(0)
-        : discord(`bulk delete in #${channel.name}`, () => channel.bulkDelete(mine)).pipe(
-            Effect.as(mine.size)
-          )
-    ),
-    Effect.catch(error =>
-      Effect.logWarning(`Failed to delete messages in channel ${channel.name}`, error).pipe(
-        Effect.as(0)
-      )
-    )
-  );
-}
-
-function deleteRecentMessages(interaction: ButtonInteraction, guild: Guild, target: ButtonTarget) {
-  const channels = [...guild.channels.cache.filter((c): c is TextChannel => c.type === 0).values()];
-
-  return Effect.forEach(channels, channel => purgeChannel(channel, target.userId)).pipe(
-    Effect.map(counts => counts.reduce((sum, n) => sum + n, 0)),
-    Effect.tap(deleted =>
-      updateReport(
-        interaction,
-        {
-          name: 'Messages Deleted',
-          value: `${deleted} messages were deleted by ${interaction.user.tag}`
-        },
-        {}
-      )
-    ),
-    Effect.map(deleted => `✅ Deleted ${deleted} messages from user <@${target.userId}>.`)
-  );
-}
-
-const ephemeral = (interaction: ButtonInteraction, content: string) =>
-  discord('reply to interaction', () =>
-    interaction.reply({ content, flags: MessageFlags.Ephemeral })
-  );
-
-/**
- * A moderator pressed one of the report's buttons.
- *
- * The permission check is not decorative: the buttons are visible to everyone
- * who can see the notification channel, so authority comes from the clicker's
- * own `BanMembers` permission and never from the fact that the bot posted the
- * button.
- */
-const handleInteraction = (client: Client, interaction: Interaction) =>
-  Effect.gen(function* () {
-    if (!interaction.isButton()) {
-      return;
-    }
-
-    const target = parseButtonTarget(interaction.customId);
-    if (target === null) {
-      return;
-    }
-
-    const guild = client.guilds.cache.get(target.guildId);
-    if (!guild) {
-      return yield* ephemeral(interaction, '❌ Error: Cannot find the server.');
-    }
-
-    if (!interaction.memberPermissions?.has(PermissionsBitField.Flags.BanMembers)) {
-      return yield* ephemeral(interaction, '❌ You do not have permission to perform this action.');
-    }
-
-    yield* discord('defer interaction reply', () =>
-      interaction.deferReply({ flags: MessageFlags.Ephemeral })
-    );
-
-    const run = {
-      ban: banUser,
-      unban: unbanUser,
-      delete: deleteRecentMessages
-    }[target.action];
-
-    const content = yield* run(interaction, guild, target).pipe(
-      Effect.catch(error =>
-        Effect.logError(`Button action "${target.action}" failed`, error).pipe(
-          Effect.as(`❌ Failed to ${target.action}: ${error.message}`)
-        )
-      )
-    );
-
-    yield* discord('edit interaction reply', () => interaction.editReply({ content }));
-  }).pipe(
-    Effect.catchCause(cause => Effect.logError('Error handling button interaction', cause)),
-    Effect.withLogSpan('interactionCreate')
-  );
-
 export function describeSetup(client: Client, config: AppConfigShape) {
   return Effect.gen(function* () {
     yield* Effect.logInfo(`Logged in as ${client.user?.tag}`);
@@ -525,7 +111,7 @@ export function describeSetup(client: Client, config: AppConfigShape) {
     yield* Option.match(config.notificationChannelId, {
       onNone: () => Effect.void,
       onSome: id => {
-        const channel = asSendable(client.channels.cache.get(id));
+        const channel = privateReports(guild, config);
         return channel
           ? Effect.logInfo(`Using notification channel: #${channel.name}`)
           : Effect.logWarning(`Notification channel ${id} is missing or not a server channel`);
@@ -534,21 +120,301 @@ export function describeSetup(client: Client, config: AppConfigShape) {
   });
 }
 
+export function privateReports(
+  guild: Guild,
+  config: AppConfigShape
+): GuildTextBasedChannel | undefined {
+  const id = Option.getOrNull(config.notificationChannelId);
+  const channel = id && guild.channels.cache.get(id);
+  if (!channel || !channel.isTextBased() || !channel.isSendable()) return;
+  if (channel.permissionsFor(guild.roles.everyone)?.has('ViewChannel') !== false) return;
+  return channel;
+}
+
+function skip(message: Message<true>, config: AppConfigShape) {
+  return skipReason(
+    {
+      authorIsBot: message.author.bot,
+      guildId: message.guildId,
+      channelId: message.channelId,
+      roleIds: getRoleIds(message.member),
+      content: message.content
+    },
+    config
+  );
+}
+
+function inChannel(message: Message<true>, id?: string) {
+  return id !== undefined && (message.channelId === id || message.channel.parentId === id);
+}
+
+function protectedPost(message: Message<true>) {
+  return (
+    message.pinned ||
+    message.attachments.size > 0 ||
+    message.stickers.size > 0 ||
+    Boolean(message.poll) ||
+    message.messageSnapshots.size > 0
+  );
+}
+
+type Repeat = Exclude<RepeatDecision, { kind: 'pass' }>;
+type Reports = ReturnType<typeof createRepeatReports>;
+
+function record(
+  reports: Reports,
+  config: AppConfigShape,
+  message: Message<true>,
+  decision: Repeat,
+  result: 'kept' | 'removed' | 'missing' | 'failed'
+) {
+  const channel = privateReports(message.guild, config);
+  return channel ? reports.record(channel, message, decision, result) : Effect.void;
+}
+
+const removeRepeat = Effect.fn('removeRepeat')(function* (
+  reports: Reports,
+  config: AppConfigShape,
+  message: Message<true>,
+  decision: Repeat
+) {
+  if (message.editedTimestamp !== null || protectedPost(message)) return;
+  const result = yield* deleteIfPresent(message, 'remove excessive short repeat').pipe(
+    Effect.map(deleted => (deleted ? ('removed' as const) : ('missing' as const))),
+    Effect.catch(error =>
+      Effect.logError('Repeat removal failed', error).pipe(Effect.as('failed' as const))
+    )
+  );
+  yield* Effect.logInfo(
+    `Repeat ${message.id} in ${message.channelId}: ${result} (${decision.reason})`
+  );
+  yield* record(reports, config, message, decision, result);
+});
+
+const fetchEarlier = Effect.fn('fetchEarlier')(
+  function* (message: Message<true>, ref: RepeatReference, config: AppConfigShape) {
+    const channel = message.guild.channels.cache.get(ref.channelId);
+    if (!channel?.isTextBased()) return;
+    const previous = yield* discord('verify previous repeat', () =>
+      channel.messages.fetch({ message: ref.messageId, force: true, cache: false })
+    );
+    if (
+      previous.id !== ref.messageId ||
+      previous.channelId !== ref.channelId ||
+      previous.author.id !== message.author.id ||
+      previous.editedTimestamp !== null ||
+      protectedPost(previous)
+    )
+      return;
+    const reason = skip(previous, config);
+    if (reason !== null && reason !== 'ignored-phrase') return;
+    return previous;
+  },
+  Effect.catch(error => Effect.logDebug('Prior post unavailable', error).pipe(Effect.asVoid))
+);
+
+const cleanUp = Effect.fn('cleanUp')(function* (
+  reports: Reports,
+  config: AppConfigShape,
+  message: Message<true>,
+  decision: Repeat
+) {
+  if (decision.kind !== 'remove') return yield* record(reports, config, message, decision, 'kept');
+  const original = yield* fetchEarlier(message, decision.original, config);
+  if (!original) return yield* record(reports, config, message, decision, 'kept');
+  const remove = removeRepeat(reports, config, message, decision);
+  const prior = Effect.forEach(decision.copies, ref =>
+    Effect.gen(function* () {
+      if (ref.messageId === original.id) return;
+      const copy = yield* fetchEarlier(message, ref, config);
+      if (copy) yield* removeRepeat(reports, config, copy, decision);
+    })
+  );
+  yield* Effect.all([remove, prior], { concurrency: 'unbounded', discard: true });
+});
+
+function observe(
+  tracker: ReturnType<typeof createRepeatTracker>,
+  message: Message<true>,
+  targets: readonly string[],
+  routes: Routes
+) {
+  return tracker.observe({
+    guildId: message.guildId,
+    authorId: message.author.id,
+    messageId: message.id,
+    channelId: message.channelId,
+    at: message.createdTimestamp,
+    content: message.content,
+    staffTargets: targets,
+    hasAttachments: protectedPost(message),
+    isReply: !!message.reference?.messageId,
+    inSupport: inChannel(message, routes.support)
+  });
+}
+
+// A gateway edit, including one that adds an invite to a previously harmless
+// message, gets a fresh scam check, never another strike for repetition.
+export function createHandlers(
+  config: AppConfigShape,
+  routes: Routes,
+  lifetime?: Duration.Duration
+) {
+  const tracker = createRepeatTracker();
+  const reports = createRepeatReports();
+  const inbox = createInbox();
+  const scams = createScamModeration();
+  const redirect = createRedirects(routes, lifetime);
+
+  function forget(message: Message | PartialMessage) {
+    if (message.guildId !== config.serverId) return;
+    inbox.remove(message.id);
+    if (message.author) tracker.forget(message.author.id, message.guildId, message.id);
+  }
+
+  const assess = Effect.fn('assess')(function* (
+    message: Message<true>,
+    content: string,
+    targets: readonly string[],
+    ignored: boolean
+  ) {
+    if (ignored || (isAttentionOnly(content, targets) && !protectedPost(message))) return CLEAN;
+    const moderator = yield* Moderator;
+    return yield* moderator.assess({
+      content,
+      previousMessages: yield* fetchContext(message, config.contextMessageCount),
+      meta: { author: message.author.tag, roles: getRoleNames(message.member) }
+    });
+  });
+
+  const process = Effect.fn('moderate')(function* (
+    message: Message<true>,
+    edit: boolean,
+    ignored: boolean
+  ) {
+    const content = message.content;
+    const targets = staffTargets(message);
+    const decision = edit
+      ? ({ kind: 'pass' } as const)
+      : observe(tracker, message, targets, routes);
+    if (!inChannel(message, routes.scamReport) && (yield* scams.removeBlocked(message))) return;
+
+    const verdict = yield* assess(message, content, targets, ignored);
+    if (message.content !== content) return;
+    if (verdict._tag === 'Flagged') {
+      return yield* scams.flagged(
+        message,
+        content,
+        verdict,
+        config.timeoutDuration,
+        privateReports(message.guild, config)
+      );
+    }
+    if (decision.kind !== 'pass') {
+      yield* redirect(message, decision.original);
+      return yield* cleanUp(reports, config, message, decision);
+    }
+    if (!edit && (inChannel(message, routes.support) || inChannel(message, routes.devs))) {
+      inbox.question(message);
+    }
+  });
+
+  const handle = Effect.fn('handleMessage')(
+    function* (message: Message, edit = false) {
+      if (!message.inGuild() || message.guildId !== config.serverId || message.author.bot) return;
+      if (isStaff(message.member)) {
+        if (!edit) inbox.answered(message);
+        return;
+      }
+      const reason = skip(message, config);
+      if (reason !== null && reason !== 'ignored-phrase') return;
+      if (edit) tracker.forget(message.author.id, message.guildId, message.id);
+      yield* process(message, edit, reason === 'ignored-phrase');
+    },
+    Effect.catchCause(cause => Effect.logError('Error processing message', cause))
+  );
+
+  const buttonHandlers = new Map([
+    ['repeat', reports.handle],
+    ['inbox', inbox.handle],
+    ['ban', scams.handle],
+    ['unban', scams.handle],
+    ['invite', scams.handle]
+  ]);
+
+  const interact = Effect.fn('handleInteraction')(
+    function* (interaction: Interaction) {
+      if (!interaction.inCachedGuild() || interaction.guildId !== config.serverId) return;
+      if (interaction.isChatInputCommand() && interaction.commandName === 'help') {
+        yield* discord('answer /help privately', () =>
+          interaction.reply({
+            content: helpText(routes),
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] }
+          })
+        );
+        return;
+      }
+      if (!interaction.isButton() || interaction.message.author.id !== interaction.client.user.id)
+        return;
+      if (privateReports(interaction.guild, config)?.id !== interaction.channelId) return;
+      const handler = buttonHandlers.get(interaction.customId.split(':')[0]);
+      if (handler) yield* handler(interaction);
+    },
+    Effect.catchCause(cause => Effect.logError('Error processing interaction', cause))
+  );
+
+  const flush = (guild: Guild) =>
+    Effect.suspend(() => {
+      const channel = privateReports(guild, config);
+      return channel ? inbox.flush(channel, Date.now()) : Effect.void;
+    });
+
+  return { handle, interact, forget, flush };
+}
+
 export const setupBot = (
   client: Client,
   runtime: ManagedRuntime.ManagedRuntime<AppConfig | Moderator, Config.ConfigError>
-): Effect.Effect<void, never, AppConfig> =>
+): Effect.Effect<void, DiscordError, AppConfig> =>
   Effect.gen(function* () {
     const config = yield* AppConfig;
+    const guild = client.guilds.cache.get(config.serverId);
+    if (!guild)
+      return yield* new DiscordError({
+        op: 'enable moderation',
+        cause: new Error('Missing server')
+      });
+    const routes = findRoutes(guild);
+    const handlers = createHandlers(config, routes);
     const fork = (effect: Effect.Effect<void, never, AppConfig | Moderator>) => {
       runtime.runFork(effect);
     };
 
-    fork(presenceLoop(client, config.presence));
-
-    client.on('messageCreate', message => fork(handleMessage(client, message)));
-    client.on('interactionCreate', interaction => fork(handleInteraction(client, interaction)));
-
+    client.on('messageCreate', message => fork(handlers.handle(message)));
+    client.on('messageUpdate', (before, message) => {
+      if (before.content !== message.content && !message.partial)
+        fork(handlers.handle(message, true));
+    });
+    client.on('messageDelete', message => handlers.forget(message));
+    client.on('messageDeleteBulk', messages => messages.forEach(handlers.forget));
+    client.on('interactionCreate', interaction => fork(handlers.interact(interaction)));
     client.on('error', error => fork(Effect.logError('Discord client error', error)));
     client.on('shardError', error => fork(Effect.logError('Discord websocket error', error)));
+
+    fork(presenceLoop(client, config.presence));
+    fork(registerHelp(guild));
+    fork(
+      handlers
+        .flush(guild)
+        .pipe(Effect.repeat(Schedule.spaced(Duration.minutes(10))), Effect.asVoid)
+    );
+    yield* Effect.logInfo(
+      `Repeat moderation active. Support channel ${routes.support ?? 'unresolved'}, developer channel ${routes.devs ?? 'unresolved'}`
+    );
+    if (Option.isSome(config.notificationChannelId) && !privateReports(guild, config)) {
+      yield* Effect.logError(
+        'Moderator channel unavailable or visible to everyone. Private reports disabled.'
+      );
+    }
   });

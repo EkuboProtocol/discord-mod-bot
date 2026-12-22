@@ -4,7 +4,6 @@ import {
   actionFor,
   actionTakenText,
   BAN_THRESHOLD,
-  channelNotice,
   codeSpan,
   decide,
   deobfuscate,
@@ -247,44 +246,6 @@ describe('actionFor', () => {
   });
 });
 
-describe('channelNotice', () => {
-  const base = { authorMention: '<@1>', reason: 'phishing', mentionedUserIds: [] };
-
-  test('announces a ban', () => {
-    expect(channelNotice({ ...base, outcome: { _tag: 'Banned' } })).toBe(
-      '🚫 Banned user <@1> for posting high-severity spam/scam. Reason: phishing'
-    );
-  });
-
-  test('announces a timeout with a correctly pluralised duration', () => {
-    expect(channelNotice({ ...base, outcome: { _tag: 'TimedOut', minutes: 1 } })).toContain(
-      'timed out for 1 minute.'
-    );
-    expect(channelNotice({ ...base, outcome: { _tag: 'TimedOut', minutes: 5 } })).toContain(
-      'timed out for 5 minutes.'
-    );
-  });
-
-  test('a delete-only removal mentions no punishment', () => {
-    const text = channelNotice({ ...base, outcome: { _tag: 'DeletedOnly' } });
-
-    expect(text).toBe(
-      '⚠️ Removed a message from <@1> that violated server rules. Reason: phishing'
-    );
-    expect(text).not.toContain('timed out');
-  });
-
-  test('warns the users the scam message tagged', () => {
-    const text = channelNotice({
-      ...base,
-      outcome: { _tag: 'DeletedOnly' },
-      mentionedUserIds: ['7', '8']
-    });
-
-    expect(text).toEndWith('Heads up to tagged users: <@7> <@8>');
-  });
-});
-
 describe('reportEmbed', () => {
   const at = new Date('2026-09-01T12:00:00.000Z');
   const verdict = flaggedVerdict('high', scores(0.97, 'high', 0.91), fullEvidence);
@@ -412,11 +373,12 @@ describe('parseButtonTarget', () => {
     });
   });
 
-  test.each(['unban', 'delete'])('recognises the %p action', action => {
+  test.each(['unban'])('recognises the %p action', action => {
     expect(parseButtonTarget(`${action}:1:2`)?.action).toBe(action);
   });
 
   test('rejects buttons that are not ours', () => {
+    expect(parseButtonTarget('delete:1:2')).toBeNull();
     expect(parseButtonTarget('kick:1:2')).toBeNull();
     expect(parseButtonTarget('some-other-feature')).toBeNull();
   });
