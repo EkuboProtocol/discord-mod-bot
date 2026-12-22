@@ -82,7 +82,7 @@ bun test
 
 ### Startup validation
 
-Before connecting to Discord, the bot asks Clef about one benign synthetic message
+Before connecting to Discord, the bot asks Clef 2 about one benign synthetic message
 using the configured account and token and the normal request. Startup requires a
 response that decodes within 30 seconds and scores the message as clean
 (`p(spam) < 0.5`). An API error, timeout, `success: false`, a response that does not
@@ -240,7 +240,7 @@ Logs are stored in the `logs` directory:
 Ordinary messages and content edits go through scam detection. Simple attention
 requests without links or media, ignored phrases and moderator-blocked invites
 take local paths. For model scoring the bot sends the message and up to the previous `CONTEXT_MESSAGE_COUNT` messages for
-context to [Clef](https://developers.cloudflare.com/workers-ai/models/clef/)
+context to [Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/)
 with two questions: the probability that it is spam or a scam, and its severity
 (`high`, `medium`, `low` or `none`). The thresholds are constants in
 `src/moderation.ts`, changed by a release:
@@ -259,7 +259,7 @@ only when Clairic returns a value and its confidence clears a floor; invites and
 links are also found by deterministic checks that undo common obfuscation.
 
 The private report includes the evidence, model scores and the action taken.
-A failed or invalid Clef response leaves the message clean for scam detection.
+A failed or invalid Clef 2 response leaves the message clean for scam detection.
 If Clairic fails, the report still includes locally recoverable evidence.
 Asking for help or a partnership contact, repeating a question and reporting a
 scam are separate from phishing, fake support and unsolicited advertising.

@@ -47,7 +47,7 @@ are `Effect.catch`/`Effect.catchCause`; `zipRight` is `andThen`; `forkDaemon` is
 - `src/scams.ts` applies scam verdicts before evidence enrichment and uses
   `src/campaigns.ts` to track invite codes and explicit moderator blocks.
 - `src/ai.ts` — the `Moderator` service. Request construction and response
-  decoding are pure and tested; `check` wraps the Workers AI calls (Clef for the
+  decoding are pure and tested; `check` wraps the Workers AI calls (Clef 2 for the
   verdict, Clairic for evidence on flagged messages only) and **cannot fail**
   (see Fail-open below).
 - `src/discord.ts` — event handlers as Effects, plus `setupBot`, the single
@@ -67,7 +67,7 @@ are `Effect.catch`/`Effect.catchCause`; `zipRight` is `andThen`; `forkDaemon` is
 `Moderator.check` is typed `Effect<ModerationVerdict>` — no error channel. An
 Workers AI outage, a timeout, `success: false`, or a response that does not
 decode must all read as "not spam". A Clairic failure only loses evidence; the
-Clef verdict still stands.
+Clef 2 verdict still stands.
 Do not "improve" this by letting the error escape: the failure mode is the bot
 banning people because a third party was down. `applyAction` degrades the same
 way, one rung at a time (ban → timeout → delete only), because a ban the bot

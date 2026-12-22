@@ -33,6 +33,9 @@ export function formatRolesForDisplay(roles: ReadonlyArray<string> | undefined |
   return roles && roles.length > 0 ? roles.join(', ') : 'None';
 }
 
+export const DECISION_MODEL = 'clef-2';
+export const EXTRACTION_MODEL = 'clairic';
+
 export const PREAMBLE =
   'Discord message posted in the Ekubo Protocol community server (a DEX / DeFi project). ' +
   'Staff never DM members first or direct them to external support tickets. ' +
@@ -128,11 +131,11 @@ export function buildState(input: CheckInput): string {
 }
 
 export function clefRequest(input: CheckInput) {
-  return { model: 'clef', state: buildState(input), questions: QUESTIONS } as const;
+  return { model: DECISION_MODEL, state: buildState(input), questions: QUESTIONS } as const;
 }
 
 export function clairicRequest(content: string) {
-  return { model: 'clairic', state: content, fields: FIELDS } as const;
+  return { model: EXTRACTION_MODEL, state: content, fields: FIELDS } as const;
 }
 
 const Probability = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
@@ -208,10 +211,11 @@ export function modelUrl(accountId: string, model: string): string {
 
 function runModel<A, I>(
   ai: WorkersAi,
-  model: 'clef' | 'clairic',
-  body: unknown,
+  body: ReturnType<typeof clefRequest | typeof clairicRequest>,
   decode: (input: unknown) => Effect.Effect<A, Schema.SchemaError, I>
 ): Effect.Effect<A, WorkersAiError, I> {
+  // The endpoint and the selector in the body must match for System One models.
+  const { model } = body;
   const fail = (cause: unknown) => new WorkersAiError({ model, cause });
 
   return Effect.gen(function* () {
@@ -281,14 +285,14 @@ function describeScores(scores: ClefScores): string {
 
 export function createModerator(ai: WorkersAi): Moderator['Service'] {
   const score = (input: CheckInput) =>
-    runModel(ai, 'clef', clefRequest(input), decodeClef).pipe(Effect.map(toScores));
+    runModel(ai, clefRequest(input), decodeClef).pipe(Effect.map(toScores));
 
   const assess = Effect.fn('Moderator.assess')(
     function* (input: CheckInput) {
       const scores = yield* score(input);
       const decision = decide(scores);
       yield* Effect.logInfo(
-        `Clef verdict for ${input.meta?.author ?? 'unknown author'}: ${describeScores(scores)} ` +
+        `${DECISION_MODEL} verdict for ${input.meta?.author ?? 'unknown author'}: ${describeScores(scores)} ` +
           `-> ${decision._tag === 'Act' ? decision.severity : 'clean'}`
       );
       if (decision._tag === 'Clean') return CLEAN;
@@ -299,7 +303,7 @@ export function createModerator(ai: WorkersAi): Moderator['Service'] {
   );
 
   const enrich = (content: string, verdict: FlaggedVerdict) =>
-    runModel(ai, 'clairic', clairicRequest(content), decodeClairic).pipe(
+    runModel(ai, clairicRequest(content), decodeClairic).pipe(
       Effect.map(response => {
         const evidence = gateEvidence(response.result.answers, content);
         return {
@@ -323,10 +327,10 @@ export function createModerator(ai: WorkersAi): Moderator['Service'] {
   const startupCheck = score(STARTUP_INPUT).pipe(
     Effect.flatMap(scores =>
       scores.pSpam < STARTUP_MAX_SPAM
-        ? Effect.logInfo(`Clef startup check: ${describeScores(scores)}`)
+        ? Effect.logInfo(`${DECISION_MODEL} startup check: ${describeScores(scores)}`)
         : Effect.fail(
             new WorkersAiError({
-              model: 'clef',
+              model: DECISION_MODEL,
               cause: new Error(
                 `benign startup message scored ${describeScores(scores)}, ` +
                   `expected p(spam) < ${STARTUP_MAX_SPAM}`

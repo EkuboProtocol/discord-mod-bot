@@ -145,10 +145,12 @@ function handleOf(answers: ClairicAnswers): string | null {
  */
 export function gateEvidence(answers: ClairicAnswers, content: string): Evidence {
   const invite = gated(answers.discord_invite, TEXT_MIN_CONFIDENCE);
+  // Clairic can return the whole invite URL for a code we already found locally.
+  const code = invite === null ? null : (findInvites(invite)[0] ?? invite);
   const links = gated(answers.external_links, LIST_MIN_CONFIDENCE) ?? [];
 
   return {
-    discordInvites: unique([...findInvites(content), ...(invite === null ? [] : [invite])]),
+    discordInvites: unique([...findInvites(content), ...(code === null ? [] : [code])]),
     externalLinks: unique([...findLinks(content), ...links]),
     offPlatformHandle: handleOf(answers),
     contactPlatform: findContactPlatform(content),
