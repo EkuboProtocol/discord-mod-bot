@@ -1,5 +1,6 @@
 import {
   MessageFlags,
+  type ChatInputCommandInteraction,
   type Client,
   type Guild,
   type GuildMember,
@@ -12,13 +13,13 @@ import { type Config, Duration, Effect, type ManagedRuntime, Option, Schedule } 
 import { AppConfig, type AppConfigShape } from './config';
 import { DiscordError } from './errors';
 import { DECISION_MODEL, EXTRACTION_MODEL, Moderator, type ContextMessage } from './ai';
+import { helpText } from './help';
 import { CLEAN, skipReason } from './moderation';
 import { presenceLoop } from './presence';
 import { discord, deleteIfPresent } from './discord-io';
 import {
   createRedirects,
   findRoutes,
-  helpText,
   isStaff,
   registerHelp,
   staffTargets,
@@ -255,6 +256,34 @@ function observe(
   });
 }
 
+const answerHelp = Effect.fn('answerHelp')(
+  function* (interaction: ChatInputCommandInteraction<'cached'>, routes: Routes) {
+    const question = interaction.options.getString('question')?.trim();
+    const allowedMentions = { parse: [] };
+    if (!question) {
+      yield* discord('answer /help privately', () =>
+        interaction.reply({
+          content: helpText(routes),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions
+        })
+      );
+      return;
+    }
+
+    // Acknowledge privately before inference. Editing the same response preserves visibility.
+    yield* discord('acknowledge /help privately', () =>
+      interaction.deferReply({ flags: MessageFlags.Ephemeral })
+    );
+    const moderator = yield* Moderator;
+    const topic = yield* moderator.helpTopic(question);
+    yield* discord('answer the private question', () =>
+      interaction.editReply({ content: helpText(routes, topic), allowedMentions })
+    );
+  },
+  Effect.catchCause(() => Effect.logWarning('Could not deliver private /help response'))
+);
+
 // A gateway edit, including one that adds an invite to a previously harmless
 // message, gets a fresh scam check, never another strike for repetition.
 export function createHandlers(
@@ -348,14 +377,7 @@ export function createHandlers(
     function* (interaction: Interaction) {
       if (!interaction.inCachedGuild() || interaction.guildId !== config.serverId) return;
       if (interaction.isChatInputCommand() && interaction.commandName === 'help') {
-        yield* discord('answer /help privately', () =>
-          interaction.reply({
-            content: helpText(routes),
-            flags: MessageFlags.Ephemeral,
-            allowedMentions: { parse: [] }
-          })
-        );
-        return;
+        return yield* answerHelp(interaction, routes);
       }
       if (!interaction.isButton() || interaction.message.author.id !== interaction.client.user.id)
         return;

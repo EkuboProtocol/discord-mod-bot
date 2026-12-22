@@ -7,10 +7,18 @@ The Ekubo bot runs on Bun, TypeScript and Effect 4. It handles repeat requests l
 - The first question stays visible. A staff mention appended to a question within 30 seconds can count as part of the same request.
 - A second matching contact request or empty ping to the same staff member within 24 hours gets a brief reply pointing to #support. The bot suppresses notifications, sends no mentions and deletes its reply after 20 seconds. It attempts one reply per member per day, even across channels. Other short bursts, including greetings, get no reply until the third match.
 - On the third match the bot checks that the original is still available and removes the second and subsequent short copies. It protects the first post in #support after a redirect. Repetition alone never triggers an automatic timeout or ban.
-- `/help` gives only the requester guidance on support, listings, integrations, partnerships and avoiding fake support. The bot adds the command to the configured server at startup if it is missing.
+- `/help` shows a private menu. Select the optional `question` field to ask for a specific guide, for example `/help question:How do I collect LP fees?`.
 - Scam actions happen without public announcements or direct messages.
 
-The bot finds text channels named `support`, `devs` and `scam-report`, including names decorated with a prefix ending in `│`. Each name must be unique for routing. It recognizes the Team and Moderator roles as staff. Configured channel and role exclusions still apply.
+The bot finds text channels named `support`, `devs`, `rules` and `scam-report`, including names decorated with a prefix ending in `│`. Each name must be unique for routing. It recognizes the Team and Moderator roles as staff. Configured channel and role exclusions still apply.
+
+## Private questions
+
+The bot creates or updates its own server command in place at startup. Running it without a question returns the menu immediately. For a question (up to 500 characters), the bot first defers the response privately and then edits that same response. It never posts the question to a channel, sends it to moderators or counts it as a repeat.
+
+Keep secrets and confidential details out of the question. The bot handles common secret and vulnerability keywords locally and removes common links, mentions, email addresses and long identifiers before classification. These filters cannot detect every secret. Cloudflare Workers AI receives the filtered question without the member's identity or channel history. The bot does not log the question.
+
+Clef 2 selects a topic from a fixed list. The bot uses a written answer only when both the request score and the topic probability reach their thresholds. An unclear match, invalid response, provider failure or four-second timeout returns the menu. This call has no moderation actions.
 
 ## Repeat detection and private review
 
