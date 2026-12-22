@@ -3,6 +3,7 @@ import {
   ApplicationCommandOptionType,
   ChannelType,
   Collection,
+  InteractionType,
   MessageFlags,
   PermissionsBitField,
   type Guild,
@@ -16,7 +17,7 @@ import { type AppConfigShape } from '../src/config';
 import { createHandlers, privateReports } from '../src/discord';
 import { CLEAN, flaggedVerdict, gateEvidence } from '../src/moderation';
 import { findRoutes, registerHelp, REMINDER_LIFETIME } from '../src/support';
-import { helpText, QUESTION_LIMIT } from '../src/help';
+import { helpText, prepareQuestion, QUESTION_LIMIT } from '../src/help';
 
 const routes = { support: '200', devs: '300', scamReport: '400', rules: '500' };
 const everyone = { name: '@everyone', id: '100' };
@@ -392,6 +393,7 @@ describe('user-initiated help', () => {
         type: ApplicationCommandOptionType.String,
         name: 'question',
         required: false,
+        autocomplete: true,
         maxLength: QUESTION_LIMIT
       })
     ]);
@@ -425,10 +427,40 @@ describe('user-initiated help', () => {
     expect(edits).toHaveLength(1);
     expect(current).toMatchObject({
       id: 'original',
-      options: [{ name: 'question', required: false }]
+      options: [{ name: 'question', required: false, autocomplete: true }]
     });
     expect(unrelated).toEqual({ id: 'other', type: 2, name: 'help' });
   });
+  test('suggests only reviewed questions privately, without classification or moderation', async () => {
+    const f = fixture({ reports: true });
+    const responses: { name: string; value: string }[][] = [];
+    const interaction = {
+      type: InteractionType.ApplicationCommandAutocomplete,
+      inCachedGuild: () => true,
+      guildId: '100',
+      commandName: 'help',
+      options: { getFocused: () => ({ name: 'question', value: 'swap wid' }) },
+      respond: async (choices: { name: string; value: string }[]) => responses.push(choices)
+    };
+    for (const change of [
+      { guildId: '200' },
+      { inCachedGuild: () => false },
+      { commandName: 'unrelated' },
+      { options: { getFocused: () => ({ name: 'other', value: 'swap wid' }) } }
+    ]) {
+      await f.interact({ ...interaction, ...change } as unknown as Interaction);
+    }
+    expect(responses).toHaveLength(0);
+    await f.interact(interaction as unknown as Interaction);
+    expect(responses).toHaveLength(1);
+    const first = responses[0][0];
+    expect(first.name).toBe(first.value);
+    expect(prepareQuestion(first.value)).toEqual({ topic: 'widget' });
+    expect(f.actions).toEqual([]);
+    expect(f.replies).toEqual([]);
+    expect(f.reports).toEqual([]);
+  });
+
   test.each([null, '   '])(
     'shows the private menu without classifying a blank question (%s)',
     async value => {

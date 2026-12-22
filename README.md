@@ -7,7 +7,7 @@ The Ekubo bot runs on Bun, TypeScript and Effect 4. It handles repeat requests l
 - The first question stays visible. A staff mention appended to a question within 30 seconds can count as part of the same request.
 - A second matching contact request or empty ping to the same staff member within 24 hours gets a brief reply pointing to #support. The bot suppresses notifications, sends no mentions and deletes its reply after 20 seconds. It attempts one reply per member per day, even across channels. Other short bursts, including greetings, get no reply until the third match.
 - On the third match the bot checks that the original is still available and removes the second and subsequent short copies. It protects the first post in #support after a redirect. Repetition alone never triggers an automatic timeout or ban.
-- `/help` shows a private menu. Select the optional `question` field to ask for a specific guide, for example `/help question:How do I collect LP fees?`.
+- `/help` shows a private menu. Use the optional `question` field to pick a suggestion or ask in your own words. Try `/help question:integrations`, `/help question:Rust SDK` or `/help question:How do I collect LP fees?`.
 - Scam actions happen without public announcements or direct messages.
 
 The bot finds text channels named `support`, `devs`, `rules` and `scam-report`, including names decorated with a prefix ending in `│`. Each name must be unique for routing. It recognizes the Team and Moderator roles as staff. Configured channel and role exclusions still apply.
@@ -16,9 +16,13 @@ The bot finds text channels named `support`, `devs`, `rules` and `scam-report`, 
 
 The bot creates or updates its own server command in place at startup. Running it without a question returns the menu immediately. For a question (up to 500 characters), the bot first defers the response privately and then edits that same response. It never posts the question to a channel, sends it to moderators or counts it as a repeat.
 
-Keep secrets and confidential details out of the question. The bot handles common secret and vulnerability keywords locally and removes common links, mentions, email addresses and long identifiers before classification. These filters cannot detect every secret. Cloudflare Workers AI receives the filtered question without the member's identity or channel history. The bot does not log the question.
+As you type, the bot searches a local list of questions, titles and shortcuts. Suggestions come from the catalog and only appear in the command picker. A selection or a recognized phrase goes directly to its written answer, even when Workers AI is offline. The [integration overview](https://ekubo.org/docs/integration-guides/) links to narrower guides for quotes, the Yul Router, SDKs, widgets, contracts and Starknet.
 
-Clef 2 selects a topic from a fixed list. The bot uses a written answer only when both the request score and the topic probability reach their thresholds. An unclear match, invalid response, provider failure or four-second timeout returns the menu. This call has no moderation actions.
+Keep secrets and confidential details out of the question. The bot handles common secret and vulnerability keywords locally and removes common links, mentions, email addresses and long identifiers. These filters cannot detect every secret. Only submitted questions that still need classification go to Cloudflare Workers AI, without the member's identity or channel history. The bot does not log questions or autocomplete input.
+
+Clef 2 chooses among the same topics. The bot shows a written answer only when the request and topic scores both meet their thresholds. An unclear match, invalid response, provider failure or four-second timeout returns the menu. Asking for help has no moderation effects.
+
+To add a guide, edit the relevant catalog in `src/help/`. Include a short answer, its page path relative to [Ekubo Docs](https://ekubo.org/docs/) with an optional section ID, at least two example questions and common search terms. Check the link against the live page. Run `bun test test/help.test.ts` to check that each example fits Discord's limits and resolves to the intended answer.
 
 ## Repeat detection and private review
 
