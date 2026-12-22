@@ -146,6 +146,14 @@ describe('gateEvidence', () => {
     expect(evidence.discordInvites).toEqual(['abc123']);
   });
 
+  test('reports an invite once when Clairic returns the URL and local checks find its code', () => {
+    const evidence = gateEvidence(
+      { discord_invite: { value: 'discord.gg/Sample', confidence: 0.93 } },
+      'open a ticket at https://discord.gg/Sample'
+    );
+    expect(evidence.discordInvites).toEqual(['Sample']);
+  });
+
   test('ignores the near-zero confidence Clairic gives link lists', () => {
     const evidence = gateEvidence(
       { external_links: { value: ['Telegram', 'The'], confidence: 0.03 } },

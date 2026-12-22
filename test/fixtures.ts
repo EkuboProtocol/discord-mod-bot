@@ -6,7 +6,7 @@ export function clefBody(pSpam: number, choice: string, pHigh: number) {
     errors: [],
     messages: [],
     result: {
-      model: 'clef',
+      model: 'clef-2',
       answers: {
         spam_or_scam: { type: 'noul', noul: pSpam },
         severity: {
@@ -27,7 +27,7 @@ export function clairicBody(overrides: Record<string, unknown> = {}) {
     errors: [],
     messages: [],
     result: {
-      model: 'clairic',
+      model: 'clairic-27b',
       answers: {
         discord_invite: { type: 'text', p_null: 0.99, confidence: 0.5, value: null },
         external_links: { type: 'list', value: ['Telegram'], spans: [[0, 8]], confidence: 0.03 },

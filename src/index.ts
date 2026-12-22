@@ -2,7 +2,7 @@
 
 import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import { Effect, Exit, Layer, ManagedRuntime, Option } from 'effect';
-import { Moderator } from './ai';
+import { DECISION_MODEL, Moderator } from './ai';
 import { AppConfig } from './config';
 import { describeSetup, setupBot } from './discord';
 import { explainStartupFailure } from './errors';
@@ -43,7 +43,7 @@ const program = Effect.gen(function* () {
   );
 
   const moderator = yield* Moderator;
-  yield* Effect.logInfo('Checking Workers AI moderation model @cf/cloudflare/clef');
+  yield* Effect.logInfo(`Checking Workers AI moderation model @cf/cloudflare/${DECISION_MODEL}`);
   yield* moderator.startupCheck;
   yield* Effect.logInfo('Workers AI startup check passed');
 

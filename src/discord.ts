@@ -11,7 +11,7 @@ import {
 import { type Config, Duration, Effect, type ManagedRuntime, Option, Schedule } from 'effect';
 import { AppConfig, type AppConfigShape } from './config';
 import { DiscordError } from './errors';
-import { Moderator, type ContextMessage } from './ai';
+import { DECISION_MODEL, EXTRACTION_MODEL, Moderator, type ContextMessage } from './ai';
 import { CLEAN, skipReason } from './moderation';
 import { presenceLoop } from './presence';
 import { discord, deleteIfPresent } from './discord-io';
@@ -105,7 +105,9 @@ export function describeSetup(client: Client, config: AppConfigShape) {
     );
     yield* Effect.logInfo(`Excluded channels: ${config.excludedChannels.join(', ') || 'None'}`);
     yield* Effect.logInfo(`Excluded roles: ${config.excludedRoles.join(', ') || 'None'}`);
-    yield* Effect.logInfo('Using Workers AI models: @cf/cloudflare/clef, @cf/cloudflare/clairic');
+    yield* Effect.logInfo(
+      `Using Workers AI models: @cf/cloudflare/${DECISION_MODEL}, @cf/cloudflare/${EXTRACTION_MODEL}`
+    );
     yield* Effect.logInfo(`Using ${config.contextMessageCount} previous messages for context`);
 
     yield* Option.match(config.notificationChannelId, {

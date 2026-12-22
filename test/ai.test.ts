@@ -65,9 +65,9 @@ describe('buildState', () => {
 describe('requests', () => {
   const input = { content: 'click here', previousMessages: [], meta: null };
 
-  test('Clef gets the measured questions', () => {
+  test('Clef 2 gets the measured questions', () => {
     expect(clefRequest(input)).toEqual({
-      model: 'clef',
+      model: 'clef-2',
       state: buildState(input),
       questions: QUESTIONS
     });
@@ -89,8 +89,8 @@ describe('requests', () => {
   });
 
   test('calls the per-model Workers AI endpoint', () => {
-    expect(modelUrl('abc', 'clef')).toBe(
-      'https://api.cloudflare.com/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef'
+    expect(modelUrl('abc', 'clef-2')).toBe(
+      'https://api.cloudflare.com/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef-2'
     );
   });
 });
@@ -109,7 +109,7 @@ describe('assess and enrich', () => {
       apiToken: Redacted.make('test-only-token'),
       fetch: url => {
         requests.push(url);
-        return Promise.resolve(Response.json(url.endsWith('/clef') ? clef : clairic));
+        return Promise.resolve(Response.json(url.endsWith('/clef-2') ? clef : clairic));
       }
     });
     return { moderator, requests };
@@ -118,12 +118,12 @@ describe('assess and enrich', () => {
   test('the first verdict includes local evidence before any optional request starts', async () => {
     const { moderator, requests } = models(clefBody(0.97, 'high', 0.91), clairicBody());
     const verdict = await Effect.runPromise(moderator.assess(input));
-    expect(requests).toEqual([modelUrl('acct', 'clef')]);
+    expect(requests).toEqual([modelUrl('acct', 'clef-2')]);
     if (verdict._tag !== 'Flagged') throw new Error('Expected flagged verdict');
     expect(verdict.evidence.discordInvites).toEqual(['fake']);
     expect(verdict.evidence.offPlatformHandle).toBeNull();
     const enriched = await Effect.runPromise(moderator.enrich(input.content, verdict));
-    expect(requests).toEqual([modelUrl('acct', 'clef'), modelUrl('acct', 'clairic')]);
+    expect(requests).toEqual([modelUrl('acct', 'clef-2'), modelUrl('acct', 'clairic')]);
     expect(enriched.severity).toBe(verdict.severity);
     expect(enriched.scores).toEqual(verdict.scores);
     expect(enriched.evidence.discordInvites).toEqual(['fake']);
@@ -141,7 +141,7 @@ describe('assess and enrich', () => {
   test('a failed assessment leaves even a suspicious message alone', async () => {
     const { moderator, requests } = models({ success: false }, clairicBody());
     expect(await Effect.runPromise(moderator.assess(input))).toEqual(CLEAN);
-    expect(requests).toEqual([modelUrl('acct', 'clef')]);
+    expect(requests).toEqual([modelUrl('acct', 'clef-2')]);
   });
 });
 
