@@ -61,9 +61,10 @@ const helpCommand = {
     {
       name: 'question',
       description:
-        'What do you need help with? Cloudflare AI matches your question to a guide. Leave out secrets.',
+        'Type or pick a question. Cloudflare AI may match it to a guide. Leave out secrets.',
       type: ApplicationCommandOptionType.String,
       required: false,
+      autocomplete: true,
       maxLength: QUESTION_LIMIT
     }
   ]
@@ -91,7 +92,7 @@ export const registerHelp = Effect.fn('registerHelp')(
     if (!active || !matchesHelp(active)) {
       return yield* Effect.logWarning('Discord returned an unexpected /help command definition');
     }
-    yield* Effect.logInfo('Private /help command ready with optional question');
+    yield* Effect.logInfo('Private /help command ready with question autocomplete');
   },
   Effect.catch(error => Effect.logWarning('Could not enable /help', error))
 );

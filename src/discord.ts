@@ -1,5 +1,7 @@
 import {
+  InteractionType,
   MessageFlags,
+  type AutocompleteInteraction,
   type ChatInputCommandInteraction,
   type Client,
   type Guild,
@@ -14,6 +16,7 @@ import { AppConfig, type AppConfigShape } from './config';
 import { DiscordError } from './errors';
 import { DECISION_MODEL, EXTRACTION_MODEL, Moderator, type ContextMessage } from './ai';
 import { helpText } from './help';
+import { suggestQuestions } from './help/search';
 import { CLEAN, skipReason } from './moderation';
 import { presenceLoop } from './presence';
 import { discord, deleteIfPresent } from './discord-io';
@@ -256,8 +259,23 @@ function observe(
   });
 }
 
+const autocompleteHelp = Effect.fn('autocompleteHelp')(
+  function* (interaction: AutocompleteInteraction<'cached'>) {
+    if (interaction.commandName !== 'help') return;
+    const focused = interaction.options.getFocused(true);
+    if (focused.name !== 'question' || typeof focused.value !== 'string') return;
+    const choices = suggestQuestions(focused.value).map(question => ({
+      name: question,
+      value: question
+    }));
+    yield* discord('suggest help questions', () => interaction.respond(choices));
+  },
+  Effect.catchCause(() => Effect.logWarning('Could not deliver /help suggestions'))
+);
+
 const answerHelp = Effect.fn('answerHelp')(
   function* (interaction: ChatInputCommandInteraction<'cached'>, routes: Routes) {
+    if (interaction.commandName !== 'help') return;
     const question = interaction.options.getString('question')?.trim();
     const allowedMentions = { parse: [] };
     if (!question) {
@@ -376,7 +394,10 @@ export function createHandlers(
   const interact = Effect.fn('handleInteraction')(
     function* (interaction: Interaction) {
       if (!interaction.inCachedGuild() || interaction.guildId !== config.serverId) return;
-      if (interaction.isChatInputCommand() && interaction.commandName === 'help') {
+      if (interaction.type === InteractionType.ApplicationCommandAutocomplete) {
+        return yield* autocompleteHelp(interaction);
+      }
+      if (interaction.isChatInputCommand()) {
         return yield* answerHelp(interaction, routes);
       }
       if (!interaction.isButton() || interaction.message.author.id !== interaction.client.user.id)
