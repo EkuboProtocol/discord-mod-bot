@@ -4,11 +4,6 @@
       "count": 1
     }
   },
-  "src/discord.ts": {
-    "typescript(restrict-template-expressions)": {
-      "count": 1
-    }
-  },
   "src/errors.ts": {
     "typescript(no-unnecessary-type-assertion)": {
       "count": 1

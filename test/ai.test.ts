@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { Effect, Exit } from 'effect';
+import { Effect, Exit, Redacted } from 'effect';
 import {
   buildState,
   clairicRequest,
   clefRequest,
+  createModerator,
   decodeClairic,
   decodeClef,
   FIELDS,
@@ -13,6 +14,7 @@ import {
   QUESTIONS,
   toScores
 } from '../src/ai';
+import { CLEAN } from '../src/moderation';
 import { clairicBody, clefBody } from './fixtures';
 
 describe('formatRolesForDisplay', () => {
@@ -72,6 +74,16 @@ describe('requests', () => {
     expect(Object.keys(QUESTIONS.severity.criteria)).toEqual(['high', 'medium', 'low', 'none']);
   });
 
+  test('distinguishes requests and scam reports from fake support redirects', () => {
+    const { spam_or_scam, severity } = clefRequest(input).questions;
+    expect(spam_or_scam.instructions).toContain(
+      'repetition and unfamiliar links alone are not spam'
+    );
+    expect(severity.criteria.none).toContain('partnership inquiries');
+    expect(severity.criteria.none).toContain('reporting scams');
+    expect(severity.criteria.high).toContain('Fake support directing users to DMs');
+  });
+
   test('Clairic reads the raw message, without the preamble', () => {
     expect(clairicRequest('hello')).toEqual({ model: 'clairic', state: 'hello', fields: FIELDS });
   });
@@ -80,6 +92,56 @@ describe('requests', () => {
     expect(modelUrl('abc', 'clef')).toBe(
       'https://api.cloudflare.com/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef'
     );
+  });
+});
+
+describe('assess and enrich', () => {
+  const input = {
+    content: 'For help, open a ticket at https://discord.gg/fake and contact @scammer',
+    previousMessages: [],
+    meta: null
+  };
+
+  function models(clef: unknown, clairic: unknown) {
+    const requests: string[] = [];
+    const moderator = createModerator({
+      accountId: 'acct',
+      apiToken: Redacted.make('test-only-token'),
+      fetch: url => {
+        requests.push(url);
+        return Promise.resolve(Response.json(url.endsWith('/clef') ? clef : clairic));
+      }
+    });
+    return { moderator, requests };
+  }
+
+  test('the first verdict includes local evidence before any optional request starts', async () => {
+    const { moderator, requests } = models(clefBody(0.97, 'high', 0.91), clairicBody());
+    const verdict = await Effect.runPromise(moderator.assess(input));
+    expect(requests).toEqual([modelUrl('acct', 'clef')]);
+    if (verdict._tag !== 'Flagged') throw new Error('Expected flagged verdict');
+    expect(verdict.evidence.discordInvites).toEqual(['fake']);
+    expect(verdict.evidence.offPlatformHandle).toBeNull();
+    const enriched = await Effect.runPromise(moderator.enrich(input.content, verdict));
+    expect(requests).toEqual([modelUrl('acct', 'clef'), modelUrl('acct', 'clairic')]);
+    expect(enriched.severity).toBe(verdict.severity);
+    expect(enriched.scores).toEqual(verdict.scores);
+    expect(enriched.evidence.discordInvites).toEqual(['fake']);
+    expect(enriched.evidence.offPlatformHandle).toBe('@scammer');
+    expect(enriched.reason).toContain('directs to an off-platform contact');
+  });
+
+  test('bad extraction preserves the entire initial verdict including local evidence', async () => {
+    const { moderator } = models(clefBody(0.97, 'high', 0.91), { success: false });
+    const verdict = await Effect.runPromise(moderator.assess(input));
+    if (verdict._tag !== 'Flagged') throw new Error('Expected flagged verdict');
+    expect(await Effect.runPromise(moderator.enrich(input.content, verdict))).toEqual(verdict);
+  });
+
+  test('a failed assessment leaves even a suspicious message alone', async () => {
+    const { moderator, requests } = models({ success: false }, clairicBody());
+    expect(await Effect.runPromise(moderator.assess(input))).toEqual(CLEAN);
+    expect(requests).toEqual([modelUrl('acct', 'clef')]);
   });
 });
 

@@ -255,34 +255,6 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-export interface ChannelNoticeInput {
-  readonly authorMention: string;
-  readonly reason: string;
-  readonly outcome: Outcome;
-  readonly mentionedUserIds: ReadonlyArray<string>;
-}
-
-export function channelNotice(input: ChannelNoticeInput): string {
-  const { authorMention, reason, outcome, mentionedUserIds } = input;
-
-  let text =
-    outcome._tag === 'Banned'
-      ? `🚫 Banned user ${authorMention} for posting high-severity spam/scam. Reason: ${reason}`
-      : `⚠️ Removed a message from ${authorMention} that violated server rules. Reason: ${reason}`;
-
-  if (outcome._tag === 'TimedOut') {
-    text += ` User has been timed out for ${plural(outcome.minutes, 'minute')}.`;
-  }
-
-  if (mentionedUserIds.length > 0) {
-    const tagged = mentionedUserIds.map(id => `<@${id}>`).join(' ');
-    const noun = mentionedUserIds.length === 1 ? 'user' : 'users';
-    text += ` Heads up to tagged ${noun}: ${tagged}`;
-  }
-
-  return text;
-}
-
 export function actionTakenText(outcome: Outcome): string {
   switch (outcome._tag) {
     case 'Banned':
@@ -425,7 +397,7 @@ export function skipReason(facts: MessageFacts, config: SkipConfig): SkipReason 
   return null;
 }
 
-export const MODERATION_ACTIONS = ['ban', 'unban', 'delete'] as const;
+export const MODERATION_ACTIONS = ['ban', 'unban'] as const;
 export type ModerationAction = (typeof MODERATION_ACTIONS)[number];
 
 export interface ButtonTarget {
@@ -440,8 +412,8 @@ export function parseButtonTarget(customId: string): ButtonTarget | null {
   if (
     rest.length > 0 ||
     !action ||
-    !userId ||
-    !guildId ||
+    !/^\d+$/.test(userId) ||
+    !/^\d+$/.test(guildId) ||
     !(MODERATION_ACTIONS as ReadonlyArray<string>).includes(action)
   ) {
     return null;

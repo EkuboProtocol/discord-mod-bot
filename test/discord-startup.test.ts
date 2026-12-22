@@ -45,23 +45,17 @@ describe('Discord permission requirements', () => {
           excludedChannels: ['reports']
         }
       )
-    ).toEqual([
-      'ViewChannel',
-      'ReadMessageHistory',
-      'ManageMessages',
-      'SendMessages',
-      'EmbedLinks'
-    ]);
+    ).toEqual(['ViewChannel', 'SendMessages', 'EmbedLinks']);
   });
-  test('purge still needs access to channels outside the automatic moderation scope', () => {
+  test('removed purge needs no access to unrelated channels', () => {
     expect(
       requiredChannelPermissions(text, {
         ...config,
         moderatedChannels: Option.some(['elsewhere'])
       })
-    ).toEqual(['ViewChannel', 'ReadMessageHistory', 'ManageMessages']);
+    ).toEqual([]);
   });
-  test('exclusions need no permissions when report/purge buttons are disabled', () => {
+  test('exclusions need no permissions when reports are disabled', () => {
     expect(
       requiredChannelPermissions(text, {
         ...config,
@@ -70,14 +64,14 @@ describe('Discord permission requirements', () => {
       })
     ).toEqual([]);
   });
-  test('does not require history without context or report/purge buttons', () => {
+  test('needs history to check repeats even without AI context', () => {
     expect(
       requiredChannelPermissions(text, {
         ...config,
         contextMessageCount: 0,
         notificationChannelId: Option.none()
       })
-    ).toEqual(['ViewChannel', 'ManageMessages', 'SendMessages']);
+    ).toEqual(['ViewChannel', 'ManageMessages', 'SendMessages', 'ReadMessageHistory']);
   });
   test('threads need SendMessagesInThreads, not SendMessages', () => {
     expect(
