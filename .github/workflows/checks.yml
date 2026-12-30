@@ -19,27 +19,25 @@ jobs:
     name: Format, lint, types and unit tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
 
       - run: bun ci
 
-      # Every step runs even when an earlier one fails, so one push reports
-      # every kind of problem at once.
-      - name: Format
-        run: bun run format:check
+      # These read the same checkout independently. All report a result
+      # even if another check fails.
+      - parallel:
+          - name: Format
+            run: bun run format:check
 
-      - name: Lint
-        if: ${{ !cancelled() }}
-        run: bun run lint
+          - name: Lint
+            run: bun run lint
 
-      - name: Type check
-        if: ${{ !cancelled() }}
-        run: bun run typecheck
+          - name: Type check
+            run: bun run typecheck
 
-      - name: Unit tests
-        if: ${{ !cancelled() }}
-        run: bun test
+          - name: Unit tests
+            run: bun test
